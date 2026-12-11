@@ -1,0 +1,61 @@
+name: Build Nyxie Toolbox
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - Nyxie_Toolbox_1.0_Source.zip
+      - App/**
+      - Extension/**
+      - tests/**
+      - project.yml
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract original source archive
+        run: |
+          if [ -f project.yml ]; then exit 0; fi
+          python3 - <<'PY'
+          import zipfile
+          from pathlib import Path
+          with zipfile.ZipFile("Nyxie_Toolbox_1.0_Source.zip") as z:
+              for item in z.infolist():
+                  parts = Path(item.filename).parts
+                  if not parts or parts[0] != "nyxie-toolbox" or any(p in (".", "..") for p in parts):
+                      raise ValueError(item.filename)
+                  if item.is_dir() or len(parts) < 2 or parts[1] == ".github":
+                      continue
+                  target = Path(*parts[1:])
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  target.write_bytes(z.read(item))
+          PY
+      - name: Check JavaScript and feature catalog
+        run: node tests/check.js
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Build unsigned application and extension
+        run: |
+          set -o pipefail
+          xcodebuild -project NyxieToolbox.xcodeproj -scheme NyxieToolbox -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Verify and package IPA
+        run: |
+          APP=build/Build/Products/Release-iphoneos/NyxieToolbox.app
+          EXT="$APP/PlugIns/NyxieExtension.appex"
+          test -f "$APP/NyxieToolbox"
+          test -f "$EXT/manifest.json"
+          test -f "$EXT/icons/icon128.png"
+          test -f "$EXT/content.js"
+          mkdir -p dist/Payload
+          cp -R "$APP" dist/Payload/
+          cd dist
+          /usr/bin/zip -qry NyxieToolbox-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NyxieToolbox-unsigned-IPA
+          path: dist/NyxieToolbox-unsigned.ipa
